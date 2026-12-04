@@ -1,0 +1,15 @@
+BEGIN
+
+    processes = SCAN_PROCESSES();
+
+    IF processes > 50
+        GENERATE_ALERT("High process count");
+    ENDIF
+
+    CHECK_FILE_HASHES("sample.exe");
+
+    INSPECT_SYSTEM_LOGS();
+
+    GENERATE_REPORT();
+
+EN

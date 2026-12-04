@@ -1,0 +1,145 @@
+#include "codegen.h"
+#include <sstream>
+#include <unordered_map>
+#include <vector>
+#include <cctype>
+
+namespace {
+    bool isIntegerLiteral(const std::string& s) {
+        if (s.empty()) return false;
+        size_t start = (s[0] == '-') ? 1 : 0;
+        if (start == s.size()) return false;
+        for (size_t i = start; i < s.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+        }
+        return true;
+    }
+
+    bool isStringLiteral(const std::string& s) {
+        return s.size() >= 2 && s.front() == '"' && s.back() == '"';
+    }
+
+    std::string mapBuiltinCall(const std::string& jockyFunc, const std::vector<std::string>& args) {
+        std::ostringstream call;
+        if (jockyFunc == "SCAN_PROCESSES") {
+            call << "jocky_scan_processes()";
+        } else if (jockyFunc == "CHECK_FILE_HASHES") {
+            call << "jocky_check_file_hashes(" << (args.empty() ? "\"\"" : args[0]) << ")";
+        } else if (jockyFunc == "INSPECT_SYSTEM_LOGS") {
+            call << "jocky_inspect_system_logs()";
+        } else if (jockyFunc == "CHECK_STARTUP") {
+            call << "jocky_check_startup()";
+        } else if (jockyFunc == "GENERATE_ALERT") {
+            call << "jocky_generate_alert(" << (args.empty() ? "\"\"" : args[0]) << ")";
+        } else if (jockyFunc == "GENERATE_REPORT") {
+            call << "jocky_generate_report()";
+        } else {
+            call << jockyFunc << "(";
+            for (size_t i = 0; i < args.size(); ++i) {
+                call << args[i] << (i + 1 < args.size() ? ", " : "");
+            }
+            call << ")";
+        }
+        return call.str();
+    }
+}
+
+std::string CodeGenerator::generateCpp(const IRProgram& program) {
+    std::ostringstream body;
+    std::unordered_map<std::string, std::string> varTypes; // varName -> "int" or "std::string"
+    std::vector<std::string> pendingParams;
+
+    auto inferTypeFromExpr = [&](const std::string& expr) -> std::string {
+        if (isStringLiteral(expr)) return "std::string";
+        if (isIntegerLiteral(expr)) return "int";
+        if (varTypes.count(expr)) return varTypes[expr];
+        return "int";
+    };
+
+    auto inferTypeFromFunc = [](const std::string& func) -> std::string {
+        if (func == "CHECK_FILE_HASHES") return "std::string";
+        if (func == "SCAN_PROCESSES") return "int";
+        return "void";
+    };
+
+    for (const auto& inst : program) {
+        switch (inst.op) {
+            case OpCode::ASSIGN: {
+                std::string t = inferTypeFromExpr(inst.arg1);
+                varTypes.try_emplace(inst.result, t);
+                body << "    " << inst.result << " = " << inst.arg1 << ";\n";
+                break;
+            }
+            case OpCode::ADD:
+            case OpCode::SUB:
+            case OpCode::MUL:
+            case OpCode::DIV:
+            case OpCode::GT:
+            case OpCode::LT:
+            case OpCode::EQ:
+            case OpCode::NEQ:
+            case OpCode::GTE:
+            case OpCode::LTE: {
+                std::string opStr;
+                switch (inst.op) {
+                    case OpCode::ADD: opStr = "+"; break;
+                    case OpCode::SUB: opStr = "-"; break;
+                    case OpCode::MUL: opStr = "*"; break;
+                    case OpCode::DIV: opStr = "/"; break;
+                    case OpCode::GT:  opStr = ">"; break;
+                    case OpCode::LT:  opStr = "<"; break;
+                    case OpCode::EQ:  opStr = "=="; break;
+                    case OpCode::NEQ: opStr = "!="; break;
+                    case OpCode::GTE: opStr = ">="; break;
+                    case OpCode::LTE: opStr = "<="; break;
+                    default: break;
+                }
+                varTypes.try_emplace(inst.result, "int");
+                body << "    " << inst.result << " = (" << inst.arg1 << " " << opStr << " " << inst.arg2 << ");\n";
+                break;
+            }
+            case OpCode::LABEL: {
+                body << inst.arg1 << ":;\n";
+                break;
+            }
+            case OpCode::JMP: {
+                body << "    goto " << inst.arg1 << ";\n";
+                break;
+            }
+            case OpCode::JMP_IF_FALSE: {
+                body << "    if (!(" << inst.arg1 << ")) goto " << inst.arg2 << ";\n";
+                break;
+            }
+            case OpCode::PARAM: {
+                pendingParams.push_back(inst.arg1);
+                break;
+            }
+            case OpCode::CALL: {
+                std::string callExpr = mapBuiltinCall(inst.arg1, pendingParams);
+                pendingParams.clear();
+                std::string retType = inferTypeFromFunc(inst.arg1);
+                if (!inst.result.empty() && retType != "void") {
+                    varTypes.try_emplace(inst.result, retType);
+                    body << "    " << inst.result << " = " << callExpr << ";\n";
+                } else {
+                    body << "    " << callExpr << ";\n";
+                }
+                break;
+            }
+        }
+    }
+
+    std::ostringstream out;
+    out << "// Auto-generated by JOCKY Compiler\n";
+    out << "#include \"jocky_runtime.h\"\n";
+    out << "#include <string>\n\n";
+    out << "int main() {\n";
+    for (const auto& [name, type] : varTypes) {
+        out << "    " << type << " " << name << (type == "int" ? " = 0;\n" : ";\n");
+    }
+    if (!varTypes.empty()) out << "\n";
+    out << body.str();
+    out << "    return 0;\n";
+    out << "}\n";
+    return out.str();
+}

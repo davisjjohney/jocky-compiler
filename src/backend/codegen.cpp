@@ -19,6 +19,12 @@ namespace {
         return s.size() >= 2 && s.front() == '"' && s.back() == '"';
     }
 
+    std::string inferFuncReturnType(const std::string& func) {
+        if (func == "CHECK_FILE_HASHES") return "std::string";
+        if (func == "SCAN_PROCESSES") return "int";
+        return "void";
+    }
+
     std::string mapBuiltinCall(const std::string& jockyFunc, const std::vector<std::string>& args) {
         std::ostringstream call;
         if (jockyFunc == "SCAN_PROCESSES") {
@@ -45,28 +51,64 @@ namespace {
 }
 
 std::string CodeGenerator::generateCpp(const IRProgram& program) {
-    std::ostringstream body;
     std::unordered_map<std::string, std::string> varTypes; // varName -> "int" or "std::string"
-    std::vector<std::string> pendingParams;
 
-    auto inferTypeFromExpr = [&](const std::string& expr) -> std::string {
-        if (isStringLiteral(expr)) return "std::string";
-        if (isIntegerLiteral(expr)) return "int";
-        if (varTypes.count(expr)) return varTypes[expr];
+    auto getOperandType = [&](const std::string& operand) -> std::string {
+        if (isStringLiteral(operand)) return "std::string";
+        if (isIntegerLiteral(operand)) return "int";
+        auto it = varTypes.find(operand);
+        if (it != varTypes.end()) return it->second;
         return "int";
     };
 
-    auto inferTypeFromFunc = [](const std::string& func) -> std::string {
-        if (func == "CHECK_FILE_HASHES") return "std::string";
-        if (func == "SCAN_PROCESSES") return "int";
-        return "void";
-    };
+    // Pass 1: Pre-scan IR to infer accurate variable types (handles forward/string assignments)
+    for (const auto& inst : program) {
+        switch (inst.op) {
+            case OpCode::ASSIGN: {
+                std::string rhsType = getOperandType(inst.arg1);
+                varTypes[inst.result] = rhsType;
+                break;
+            }
+            case OpCode::ADD: {
+                // Support string concatenation if either side is std::string
+                if (getOperandType(inst.arg1) == "std::string" || getOperandType(inst.arg2) == "std::string") {
+                    varTypes[inst.result] = "std::string";
+                } else {
+                    varTypes[inst.result] = "int";
+                }
+                break;
+            }
+            case OpCode::SUB:
+            case OpCode::MUL:
+            case OpCode::DIV:
+            case OpCode::GT:
+            case OpCode::LT:
+            case OpCode::EQ:
+            case OpCode::NEQ:
+            case OpCode::GTE:
+            case OpCode::LTE: {
+                varTypes[inst.result] = "int";
+                break;
+            }
+            case OpCode::CALL: {
+                std::string retType = inferFuncReturnType(inst.arg1);
+                if (!inst.result.empty() && retType != "void") {
+                    varTypes[inst.result] = retType;
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    // Pass 2: Emit C++ statements
+    std::ostringstream body;
+    std::vector<std::string> pendingParams;
 
     for (const auto& inst : program) {
         switch (inst.op) {
             case OpCode::ASSIGN: {
-                std::string t = inferTypeFromExpr(inst.arg1);
-                varTypes.try_emplace(inst.result, t);
                 body << "    " << inst.result << " = " << inst.arg1 << ";\n";
                 break;
             }
@@ -94,7 +136,6 @@ std::string CodeGenerator::generateCpp(const IRProgram& program) {
                     case OpCode::LTE: opStr = "<="; break;
                     default: break;
                 }
-                varTypes.try_emplace(inst.result, "int");
                 body << "    " << inst.result << " = (" << inst.arg1 << " " << opStr << " " << inst.arg2 << ");\n";
                 break;
             }
@@ -117,9 +158,8 @@ std::string CodeGenerator::generateCpp(const IRProgram& program) {
             case OpCode::CALL: {
                 std::string callExpr = mapBuiltinCall(inst.arg1, pendingParams);
                 pendingParams.clear();
-                std::string retType = inferTypeFromFunc(inst.arg1);
+                std::string retType = inferFuncReturnType(inst.arg1);
                 if (!inst.result.empty() && retType != "void") {
-                    varTypes.try_emplace(inst.result, retType);
                     body << "    " << inst.result << " = " << callExpr << ";\n";
                 } else {
                     body << "    " << callExpr << ";\n";

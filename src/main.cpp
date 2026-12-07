@@ -1,10 +1,15 @@
+#include "ast.h"
 #include "ir.h"
+#include "middleend/semantic.h"
+#include "middleend/ir_gen.h"
+#include "middleend/optimizer.h"
 #include "backend/codegen.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
+#include <memory>
 #include <filesystem>
 #include <cstdlib>
 
@@ -74,55 +79,58 @@ bool parseArgs(int argc, char* argv[], CliOptions& opts) {
     return true;
 }
 
-std::string opcodeToString(OpCode op) {
-    switch (op) {
-        case OpCode::ASSIGN:       return "ASSIGN";
-        case OpCode::ADD:          return "ADD";
-        case OpCode::SUB:          return "SUB";
-        case OpCode::MUL:          return "MUL";
-        case OpCode::DIV:          return "DIV";
-        case OpCode::GT:           return "GT";
-        case OpCode::LT:           return "LT";
-        case OpCode::EQ:           return "EQ";
-        case OpCode::NEQ:          return "NEQ";
-        case OpCode::GTE:          return "GTE";
-        case OpCode::LTE:          return "LTE";
-        case OpCode::LABEL:        return "LABEL";
-        case OpCode::JMP:          return "JMP";
-        case OpCode::JMP_IF_FALSE: return "JMP_IF_FALSE";
-        case OpCode::PARAM:        return "PARAM";
-        case OpCode::CALL:         return "CALL";
-    }
-    return "UNKNOWN";
-}
+// Temporary sample AST matching tests/sample.jky until Frontend (Abhinav) merges to dev
+ProgramNode buildSampleAST() {
+    ProgramNode prog;
 
-void printIR(const std::string& title, const IRProgram& ir) {
-    std::cout << "\n=== " << title << " ===\n";
-    for (size_t i = 0; i < ir.size(); ++i) {
-        const auto& ins = ir[i];
-        std::cout << i << ": " << opcodeToString(ins.op)
-                  << " | arg1=" << (ins.arg1.empty() ? "-" : ins.arg1)
-                  << " | arg2=" << (ins.arg2.empty() ? "-" : ins.arg2)
-                  << " | res=" << (ins.result.empty() ? "-" : ins.result) << "\n";
+    // 1. processes = SCAN_PROCESSES();
+    {
+        std::vector<std::unique_ptr<Expr>> args;
+        auto call = std::make_unique<CallExpr>("SCAN_PROCESSES", std::move(args), 3);
+        prog.statements.push_back(std::make_unique<AssignStmt>("processes", std::move(call), 3));
     }
-    std::cout << "==================================\n";
-}
 
-// Temporary fallback IR until Frontend (Abhinav) & Middle-End (Sathwik) merge to dev
-IRProgram buildFallbackIR() {
-    return {
-        {OpCode::CALL, "SCAN_PROCESSES", "0", "t0"},
-        {OpCode::ASSIGN, "t0", "", "processes"},
-        {OpCode::GT, "processes", "50", "t1"},
-        {OpCode::JMP_IF_FALSE, "t1", "L_ENDIF_1", ""},
-        {OpCode::PARAM, "\"High process count\"", "", ""},
-        {OpCode::CALL, "GENERATE_ALERT", "1", ""},
-        {OpCode::LABEL, "L_ENDIF_1", "", ""},
-        {OpCode::PARAM, "\"build/jocky.exe\"", "", ""},
-        {OpCode::CALL, "CHECK_FILE_HASHES", "1", "t2"},
-        {OpCode::CALL, "INSPECT_SYSTEM_LOGS", "0", ""},
-        {OpCode::CALL, "GENERATE_REPORT", "0", ""}
-    };
+    // 2. IF processes > (25 + 25)  [demonstrates Constant Folding -> 50]
+    //        GENERATE_ALERT("High process count");
+    //    ENDIF
+    {
+        auto threshold = std::make_unique<BinaryExpr>(
+            "+", std::make_unique<NumberExpr>(25, 5), std::make_unique<NumberExpr>(25, 5), 5);
+        auto cond = std::make_unique<BinaryExpr>(
+            ">", std::make_unique<VarExpr>("processes", 5), std::move(threshold), 5);
+
+        std::vector<std::unique_ptr<Stmt>> thenBody;
+        std::vector<std::unique_ptr<Expr>> alertArgs;
+        alertArgs.push_back(std::make_unique<StringExpr>("High process count", 6));
+        thenBody.push_back(std::make_unique<ExprStmt>(
+            std::make_unique<CallExpr>("GENERATE_ALERT", std::move(alertArgs), 6), 6));
+
+        prog.statements.push_back(std::make_unique<IfStmt>(std::move(cond), std::move(thenBody), {}, 5));
+    }
+
+    // 3. CHECK_FILE_HASHES("build/jocky.exe");
+    {
+        std::vector<std::unique_ptr<Expr>> hashArgs;
+        hashArgs.push_back(std::make_unique<StringExpr>("build/jocky.exe", 9));
+        prog.statements.push_back(std::make_unique<ExprStmt>(
+            std::make_unique<CallExpr>("CHECK_FILE_HASHES", std::move(hashArgs), 9), 9));
+    }
+
+    // 4. INSPECT_SYSTEM_LOGS();
+    {
+        std::vector<std::unique_ptr<Expr>> logArgs;
+        prog.statements.push_back(std::make_unique<ExprStmt>(
+            std::make_unique<CallExpr>("INSPECT_SYSTEM_LOGS", std::move(logArgs), 11), 11));
+    }
+
+    // 5. GENERATE_REPORT();
+    {
+        std::vector<std::unique_ptr<Expr>> repArgs;
+        prog.statements.push_back(std::make_unique<ExprStmt>(
+            std::make_unique<CallExpr>("GENERATE_REPORT", std::move(repArgs), 13), 13));
+    }
+
+    return prog;
 }
 
 int main(int argc, char* argv[]) {
@@ -149,31 +157,41 @@ int main(int argc, char* argv[]) {
     // if (opts.showTokens) lexer.printTokens(tokens);
     //
     // Parser parser(tokens);
-    // auto ast = parser.parseProgram();
-    // if (opts.showAst) parser.printAST(*ast);
+    // ProgramNode ast = parser.parseProgram();
+    // if (opts.showAst) parser.printAST(ast);
     // -------------------------------------------------------------------------
     if (opts.showTokens) std::cout << "[INFO] --tokens awaiting Frontend merge.\n";
     if (opts.showAst)    std::cout << "[INFO] --ast awaiting Frontend merge.\n";
+    ProgramNode ast = buildSampleAST();
 
-    // -------------------------------------------------------------------------
-    // TODO(INTEGRATION - Sathwik):
-    // SemanticAnalyzer sema;
-    // sema.analyze(*ast);
-    //
-    // IRGenerator irGen;
-    // IRProgram rawIr = irGen.generate(*ast);
-    // if (opts.showIr) printIR("Unoptimized TAC IR", rawIr);
-    //
-    // Optimizer opt;
-    // IRProgram optIr = opt.optimize(rawIr);
-    // -------------------------------------------------------------------------
-    if (opts.showIr) std::cout << "[INFO] --ir awaiting Middle-End merge.\n";
-    IRProgram optIr = buildFallbackIR();
-    if (opts.showOptIr) {
-        printIR("Optimized TAC IR", optIr);
+    // 2. Semantic Analysis (Sathwik)
+    SemanticAnalyzer sema;
+    if (!sema.analyze(ast)) {
+        std::cerr << "[SEMANTIC ERROR] Compilation aborted:\n";
+        for (const auto& err : sema.getErrors()) {
+            std::cerr << "  " << err << "\n";
+        }
+        return 1;
     }
 
-    // 2. Target C++ Code Generation (Davis)
+    // 3. IR Generation & Optimization (Sathwik)
+    IRGenerator irGen;
+    IRProgram rawIr = irGen.generate(ast);
+    if (opts.showIr) {
+        std::cout << "\n=== Unoptimized TAC IR ===\n"
+                  << IRGenerator::formatIR(rawIr)
+                  << "==========================\n";
+    }
+
+    IROptimizer optimizer;
+    IRProgram optIr = optimizer.optimize(rawIr);
+    if (opts.showOptIr) {
+        std::cout << "\n=== Optimized TAC IR ===\n"
+                  << IRGenerator::formatIR(optIr)
+                  << "========================\n";
+    }
+
+    // 4. Target C++ Code Generation (Davis)
     CodeGenerator codegen;
     std::string cppCode = codegen.generateCpp(optIr);
 
@@ -194,7 +212,7 @@ int main(int argc, char* argv[]) {
                   << "==========================\n";
     }
 
-    // 3. Locate Runtime Library & Compile Native Windows Executable
+    // 5. Locate Runtime Library & Compile Native Windows Executable
     fs::path includeDir = fs::exists("include") ? "include" : "../include";
     fs::path runtimeLib = fs::exists("build/libjocky_runtime.a")
                               ? "build/libjocky_runtime.a"
@@ -210,7 +228,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 4. Execute Compiled Forensic Binary
+    // 6. Execute Compiled Forensic Binary
     if (opts.runOutput) {
         std::cout << "[JOCKY] Executing " << opts.outputExe << "...\n\n";
         std::string runCmd = "\"" + fs::weakly_canonical(opts.outputExe).string() + "\"";

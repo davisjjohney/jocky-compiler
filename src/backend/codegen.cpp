@@ -140,15 +140,18 @@ std::string CodeGenerator::generateCpp(const IRProgram& program) {
                 break;
             }
             case OpCode::LABEL: {
-                body << inst.arg1 << ":;\n";
+                const std::string& lbl = !inst.result.empty() ? inst.result : inst.arg1;
+                body << lbl << ":;\n";
                 break;
             }
             case OpCode::JMP: {
-                body << "    goto " << inst.arg1 << ";\n";
+                const std::string& target = !inst.result.empty() ? inst.result : inst.arg1;
+                body << "    goto " << target << ";\n";
                 break;
             }
             case OpCode::JMP_IF_FALSE: {
-                body << "    if (!(" << inst.arg1 << ")) goto " << inst.arg2 << ";\n";
+                const std::string& target = !inst.result.empty() ? inst.result : inst.arg2;
+                body << "    if (!(" << inst.arg1 << ")) goto " << target << ";\n";
                 break;
             }
             case OpCode::PARAM: {

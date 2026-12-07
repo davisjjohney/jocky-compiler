@@ -105,7 +105,8 @@ ProgramNode buildSampleAST() {
         thenBody.push_back(std::make_unique<ExprStmt>(
             std::make_unique<CallExpr>("GENERATE_ALERT", std::move(alertArgs), 6), 6));
 
-        prog.statements.push_back(std::make_unique<IfStmt>(std::move(cond), std::move(thenBody), {}, 5));
+        std::vector<std::unique_ptr<Stmt>> elseBody;
+        prog.statements.push_back(std::make_unique<IfStmt>(std::move(cond), std::move(thenBody), std::move(elseBody), 5));
     }
 
     // 3. CHECK_FILE_HASHES("build/jocky.exe");
